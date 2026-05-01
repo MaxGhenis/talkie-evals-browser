@@ -101,12 +101,41 @@ export default function Home() {
       );
   }, []);
 
-  useEffect(() => {
+  // Reset pagination when filters change.
+  // React docs pattern: "adjusting state when a prop changes" — run during render,
+  // not in an effect, to avoid cascading renders.
+  const gsmFiltersKey = `${gsmRun}|${gsmCorrectness}|${gsmMetric}|${gsmSearch}`;
+  const [gsmFiltersSnapshot, setGsmFiltersSnapshot] = useState(gsmFiltersKey);
+  if (gsmFiltersSnapshot !== gsmFiltersKey) {
+    setGsmFiltersSnapshot(gsmFiltersKey);
     setGsmPage(0);
-  }, [gsmRun, gsmCorrectness, gsmMetric, gsmSearch]);
-  useEffect(() => {
+  }
+  const arithFiltersKey = `${arithTask}|${arithModel}|${arithCorrectness}|${arithSearch}`;
+  const [arithFiltersSnapshot, setArithFiltersSnapshot] =
+    useState(arithFiltersKey);
+  if (arithFiltersSnapshot !== arithFiltersKey) {
+    setArithFiltersSnapshot(arithFiltersKey);
     setArithPage(0);
-  }, [arithTask, arithModel, arithCorrectness, arithSearch]);
+  }
+
+  // When embedded, post body height to the parent so the iframe can size itself.
+  useEffect(() => {
+    if (typeof window === "undefined" || window.parent === window) return;
+    const post = () => {
+      const height = Math.max(
+        document.documentElement.scrollHeight,
+        document.body.scrollHeight
+      );
+      window.parent.postMessage(
+        { source: "talkie-evals-browser", height },
+        "*"
+      );
+    };
+    post();
+    const ro = new ResizeObserver(post);
+    ro.observe(document.body);
+    return () => ro.disconnect();
+  }, [data, tab, gsmPage, arithPage, gsmFiltersKey, arithFiltersKey]);
 
   const gsmFiltered = useMemo<GsmRecord[]>(() => {
     if (!data) return [];
@@ -260,14 +289,18 @@ function Masthead({ loaded }: { loaded: boolean }) {
         >
           See the{" "}
           <a
-            className="border-b border-[var(--color-rule)] pb-[1px] hover:text-[var(--color-red-ink)] hover:border-[var(--color-red-ink)] transition-colors"
+            className="border-b border-[var(--color-rule)] pb-[1px] hover:text-[var(--color-red-ink)] hover:border-[var(--color-red-ink)] focus-visible:text-[var(--color-red-ink)] focus-visible:border-[var(--color-red-ink)] focus-visible:outline-none transition-colors"
+          target="_blank"
+          rel="noopener noreferrer"
             href="https://maxghenis.com/blog/talkie-1930-math-evals/"
           >
             write&#8209;up
           </a>{" "}
           ·{" "}
           <a
-            className="border-b border-[var(--color-rule)] pb-[1px] hover:text-[var(--color-red-ink)] hover:border-[var(--color-red-ink)] transition-colors"
+            className="border-b border-[var(--color-rule)] pb-[1px] hover:text-[var(--color-red-ink)] hover:border-[var(--color-red-ink)] focus-visible:text-[var(--color-red-ink)] focus-visible:border-[var(--color-red-ink)] focus-visible:outline-none transition-colors"
+          target="_blank"
+          rel="noopener noreferrer"
             href="https://github.com/MaxGhenis/talkie-evals"
           >
             evaluator repository
@@ -292,7 +325,8 @@ function SectionTab({
   return (
     <button
       onClick={onClick}
-      className="group relative text-center transition-colors"
+      aria-pressed={active}
+      className="group relative text-center transition-colors rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--color-red-ink)]"
     >
       <span
         className={`block font-[family-name:var(--font-display)] text-lg sm:text-xl ${
@@ -453,7 +487,7 @@ function GsmCard({
       <div className="my-4 flex items-center gap-2">
         <span className="h-px flex-1 bg-[var(--color-rule-faint)]" aria-hidden />
         <span className="smallcaps text-[9px] text-[var(--color-ink-3)]">
-          candidate's response
+          candidate&apos;s response
         </span>
         <span className="h-px flex-1 bg-[var(--color-rule-faint)]" aria-hidden />
       </div>
@@ -778,7 +812,7 @@ function Pagination({
       <button
         onClick={() => setPage(Math.max(0, page - 1))}
         disabled={page === 0}
-        className="smallcaps text-[10px] text-[var(--color-ink-2)] disabled:cursor-not-allowed disabled:opacity-30 hover:text-[var(--color-red-ink)] transition-colors"
+        className="smallcaps text-[10px] text-[var(--color-ink-2)] disabled:cursor-not-allowed disabled:opacity-30 hover:text-[var(--color-red-ink)] focus-visible:text-[var(--color-red-ink)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-red-ink)] focus-visible:rounded-sm transition-colors"
       >
         ← previous
       </button>
@@ -790,7 +824,7 @@ function Pagination({
       <button
         onClick={() => setPage(Math.min(pageCount - 1, page + 1))}
         disabled={page >= pageCount - 1}
-        className="smallcaps text-[10px] text-[var(--color-ink-2)] disabled:cursor-not-allowed disabled:opacity-30 hover:text-[var(--color-red-ink)] transition-colors"
+        className="smallcaps text-[10px] text-[var(--color-ink-2)] disabled:cursor-not-allowed disabled:opacity-30 hover:text-[var(--color-red-ink)] focus-visible:text-[var(--color-red-ink)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-red-ink)] focus-visible:rounded-sm transition-colors"
       >
         next →
       </button>
@@ -808,7 +842,9 @@ function Footer() {
         Set in Old Standard, EB Garamond &amp; Courier Prime · Bound for the web by{" "}
         <a
           href="https://maxghenis.com"
-          className="border-b border-[var(--color-rule)] pb-[1px] hover:text-[var(--color-red-ink)] hover:border-[var(--color-red-ink)] transition-colors"
+          className="border-b border-[var(--color-rule)] pb-[1px] hover:text-[var(--color-red-ink)] hover:border-[var(--color-red-ink)] focus-visible:text-[var(--color-red-ink)] focus-visible:border-[var(--color-red-ink)] focus-visible:outline-none transition-colors"
+          target="_blank"
+          rel="noopener noreferrer"
         >
           Max Ghenis
         </a>
