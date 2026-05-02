@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ArithRecord, EvalsData, GsmRecord } from "./types";
 
 const ARITH_TASKS = [
@@ -81,7 +81,8 @@ export default function Home() {
   const [gsmCorrectness, setGsmCorrectness] = useState<Correctness>("all");
   const [gsmMetric, setGsmMetric] = useState<Metric>("flexible");
   const [gsmSearch, setGsmSearch] = useState("");
-  const [gsmPage, setGsmPage] = useState(0);
+  const [gsmIdx, setGsmIdx] = useState(0);
+  const [gsmJumpInput, setGsmJumpInput] = useState("");
 
   const [arithTask, setArithTask] = useState<string>("arithmetic_2dm");
   const [arithModel, setArithModel] = useState<string>("talkie-1930-13b-it");
@@ -101,14 +102,14 @@ export default function Home() {
       );
   }, []);
 
-  // Reset pagination when filters change.
+  // Reset position when filters change.
   // React docs pattern: "adjusting state when a prop changes" — run during render,
   // not in an effect, to avoid cascading renders.
   const gsmFiltersKey = `${gsmRun}|${gsmCorrectness}|${gsmMetric}|${gsmSearch}`;
   const [gsmFiltersSnapshot, setGsmFiltersSnapshot] = useState(gsmFiltersKey);
   if (gsmFiltersSnapshot !== gsmFiltersKey) {
     setGsmFiltersSnapshot(gsmFiltersKey);
-    setGsmPage(0);
+    setGsmIdx(0);
   }
   const arithFiltersKey = `${arithTask}|${arithModel}|${arithCorrectness}|${arithSearch}`;
   const [arithFiltersSnapshot, setArithFiltersSnapshot] =
@@ -117,6 +118,98 @@ export default function Home() {
     setArithFiltersSnapshot(arithFiltersKey);
     setArithPage(0);
   }
+
+  // ---- URL deep-linking ----
+  // Parse window.location.search on first mount, then sync state -> URL on changes.
+  const urlInitialized = useRef(false);
+  const pendingDocIdRef = useRef<number | null>(null);
+  // One-time URL → state hydration on mount. Synchronous setState in this effect is
+  // intentional (read URL once at boot); not the cascading-render anti-pattern.
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const p = new URLSearchParams(window.location.search);
+    const t = p.get("tab");
+    if (t === "arithmetic" || t === "gsm8k") setTab(t);
+    const run = p.get("run");
+    if (run === "zero-shot" || run === "5-shot") setGsmRun(run);
+    const metric = p.get("metric");
+    if (metric === "strict" || metric === "flexible") setGsmMetric(metric);
+    const grade = p.get("grade");
+    if (grade === "correct" || grade === "wrong" || grade === "all") {
+      setGsmCorrectness(grade);
+      setArithCorrectness(grade);
+    }
+    const q = p.get("q");
+    if (q) {
+      setGsmSearch(q);
+      setArithSearch(q);
+    }
+    const task = p.get("task");
+    if (task) setArithTask(task);
+    const model = p.get("model");
+    if (model) setArithModel(model);
+    const n = p.get("n");
+    if (n) {
+      const docId = parseInt(n, 10) - 1;
+      if (!Number.isNaN(docId) && docId >= 0) {
+        // Set after data loads via the doc-id resolver below
+        pendingDocIdRef.current = docId;
+      }
+    }
+    urlInitialized.current = true;
+  }, []);
+  /* eslint-enable react-hooks/set-state-in-effect */
+
+  useEffect(() => {
+    if (!urlInitialized.current || typeof window === "undefined") return;
+    const p = new URLSearchParams();
+    if (tab !== "gsm8k") p.set("tab", tab);
+    if (tab === "gsm8k") {
+      if (gsmRun !== "5-shot") p.set("run", gsmRun);
+      if (gsmMetric !== "flexible") p.set("metric", gsmMetric);
+      if (gsmCorrectness !== "all") p.set("grade", gsmCorrectness);
+      if (gsmSearch) p.set("q", gsmSearch);
+    } else {
+      if (arithModel !== "talkie-1930-13b-it") p.set("model", arithModel);
+      if (arithTask !== "arithmetic_2dm") p.set("task", arithTask);
+      if (arithCorrectness !== "all") p.set("grade", arithCorrectness);
+      if (arithSearch) p.set("q", arithSearch);
+    }
+    const search = p.toString();
+    const url = search ? `?${search}` : window.location.pathname;
+    window.history.replaceState(null, "", url);
+  }, [
+    tab,
+    gsmRun,
+    gsmMetric,
+    gsmCorrectness,
+    gsmSearch,
+    arithModel,
+    arithTask,
+    arithCorrectness,
+    arithSearch,
+  ]);
+
+  // ---- Keyboard navigation for GSM8K single-card view ----
+  useEffect(() => {
+    if (tab !== "gsm8k") return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "ArrowLeft") {
+        setGsmIdx((i) => Math.max(0, i - 1));
+        e.preventDefault();
+      } else if (e.key === "ArrowRight") {
+        setGsmIdx((i) => i + 1); // clamped in render
+        e.preventDefault();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [tab]);
 
   // When embedded, post body height to the parent so the iframe can size itself.
   useEffect(() => {
@@ -135,7 +228,7 @@ export default function Home() {
     const ro = new ResizeObserver(post);
     ro.observe(document.body);
     return () => ro.disconnect();
-  }, [data, tab, gsmPage, arithPage, gsmFiltersKey, arithFiltersKey]);
+  }, [data, tab, gsmIdx, arithPage, gsmFiltersKey, arithFiltersKey]);
 
   const gsmFiltered = useMemo<GsmRecord[]>(() => {
     if (!data) return [];
@@ -223,8 +316,11 @@ export default function Home() {
               setMetric={setGsmMetric}
               search={gsmSearch}
               setSearch={setGsmSearch}
-              page={gsmPage}
-              setPage={setGsmPage}
+              idx={gsmIdx}
+              setIdx={setGsmIdx}
+              jumpInput={gsmJumpInput}
+              setJumpInput={setGsmJumpInput}
+              pendingDocIdRef={pendingDocIdRef}
             />
           ) : (
             <ArithView
@@ -368,8 +464,11 @@ function GsmView({
   setMetric,
   search,
   setSearch,
-  page,
-  setPage,
+  idx,
+  setIdx,
+  jumpInput,
+  setJumpInput,
+  pendingDocIdRef,
 }: {
   rows: GsmRecord[];
   run: Run;
@@ -380,14 +479,61 @@ function GsmView({
   setMetric: (v: Metric) => void;
   search: string;
   setSearch: (v: string) => void;
-  page: number;
-  setPage: (v: number) => void;
+  idx: number;
+  setIdx: React.Dispatch<React.SetStateAction<number>>;
+  jumpInput: string;
+  setJumpInput: (v: string) => void;
+  pendingDocIdRef: React.RefObject<number | null>;
 }) {
   const correctCount = rows.filter((r) =>
     metric === "strict" ? r.strict_correct : r.flex_correct
   ).length;
-  const pageCount = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
-  const visible = rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  const total = rows.length;
+  const clampedIdx = total === 0 ? 0 : Math.min(Math.max(0, idx), total - 1);
+
+  // Adjust state when filters or row count change. React's "adjusting state on
+  // prop change" pattern: setState during render of the same component is safe
+  // and doesn't cascade.
+  const [idxSnapshot, setIdxSnapshot] = useState(idx);
+  if (idx !== clampedIdx && idxSnapshot === idx) {
+    setIdxSnapshot(clampedIdx);
+    setIdx(clampedIdx);
+  }
+
+  // Honor a pending doc-id from the URL once data is available. Done in an effect
+  // so we can mutate the ref safely.
+  useEffect(() => {
+    if (pendingDocIdRef.current == null || total === 0) return;
+    const docId = pendingDocIdRef.current;
+    const target = rows.findIndex((r) => r.doc_id === docId);
+    pendingDocIdRef.current = null;
+    if (target >= 0) setIdx(target);
+    // If not in current filtered set, leave idx alone — user can clear filters.
+  }, [total, rows, setIdx, pendingDocIdRef]);
+
+  const current = total > 0 ? rows[clampedIdx] : null;
+
+  const goPrev = useCallback(
+    () => setIdx((i) => Math.max(0, i - 1)),
+    [setIdx]
+  );
+  const goNext = useCallback(
+    () => setIdx((i) => Math.min(total - 1, i + 1)),
+    [setIdx, total]
+  );
+  const goRandom = useCallback(() => {
+    if (total <= 1) return;
+    let next = Math.floor(Math.random() * total);
+    if (next === clampedIdx) next = (next + 1) % total;
+    setIdx(next);
+  }, [total, clampedIdx, setIdx]);
+  const goJump = useCallback(() => {
+    const n = parseInt(jumpInput, 10);
+    if (Number.isNaN(n)) return;
+    const docId = n - 1;
+    const target = rows.findIndex((r) => r.doc_id === docId);
+    if (target >= 0) setIdx(target);
+  }, [jumpInput, rows, setIdx]);
 
   return (
     <section>
@@ -440,65 +586,165 @@ function GsmView({
         unit={rows.length === 1 ? "question" : "questions"}
       />
 
-      <div className="mt-4 space-y-5">
-        {visible.map((r, i) => (
-          <GsmCard key={`${r.run}-${r.doc_id}`} row={r} metric={metric} index={i} />
-        ))}
-        {visible.length === 0 && <Empty />}
+      <div className="mt-4">
+        {current ? (
+          <GsmCard
+            key={`${current.run}-${current.doc_id}-${clampedIdx}`}
+            row={current}
+            metric={metric}
+          />
+        ) : (
+          <Empty />
+        )}
       </div>
 
-      <Pagination page={page} pageCount={pageCount} setPage={setPage} />
+      {total > 0 && (
+        <SinglePager
+          position={clampedIdx + 1}
+          total={total}
+          onPrev={goPrev}
+          onNext={goNext}
+          onRandom={goRandom}
+          onJump={goJump}
+          jumpInput={jumpInput}
+          setJumpInput={setJumpInput}
+          docId={current ? current.doc_id + 1 : 0}
+        />
+      )}
     </section>
   );
 }
 
-function GsmCard({
-  row,
-  metric,
-  index,
-}: {
-  row: GsmRecord;
-  metric: Metric;
-  index: number;
-}) {
+function GsmCard({ row, metric }: { row: GsmRecord; metric: Metric }) {
   const pred = metric === "strict" ? row.strict_pred : row.flex_pred;
   const correct =
     (metric === "strict" ? row.strict_correct : row.flex_correct) ?? false;
   return (
-    <article
-      className="relative overflow-hidden border border-[var(--color-rule)] bg-[var(--color-paper-3)] p-5 sm:p-6 anim-ink"
-      style={{ animationDelay: `${index * 30}ms` }}
-    >
+    <article className="relative overflow-hidden border border-[var(--color-rule)] bg-[var(--color-paper-3)] p-6 sm:p-8 anim-ink">
       <GradeStamp correct={correct} />
-      <div className="mb-3 flex items-baseline gap-3">
-        <span className="font-[family-name:var(--font-display)] italic text-[var(--color-ink-3)] text-sm">
+      <div className="mb-4 flex items-baseline gap-3">
+        <span className="font-[family-name:var(--font-display)] italic text-[var(--color-ink-3)] text-base">
           № {row.doc_id + 1}
         </span>
         <span className="smallcaps text-[10px] text-[var(--color-ink-3)]">
           {row.run}
         </span>
       </div>
-      <p className="font-[family-name:var(--font-body)] text-[17px] leading-relaxed text-[var(--color-ink)]">
-        <span className="float-left mr-2 mt-[2px] font-[family-name:var(--font-display)] text-3xl leading-none text-[var(--color-amber)]">
+      <p className="font-[family-name:var(--font-body)] text-[18px] leading-relaxed text-[var(--color-ink)]">
+        <span className="float-left mr-2 mt-[2px] font-[family-name:var(--font-display)] text-4xl leading-none text-[var(--color-amber)]">
           “
         </span>
         {row.question}
       </p>
-      <div className="my-4 flex items-center gap-2">
+      <div className="my-5 flex items-center gap-2">
         <span className="h-px flex-1 bg-[var(--color-rule-faint)]" aria-hidden />
         <span className="smallcaps text-[9px] text-[var(--color-ink-3)]">
           candidate&apos;s response
         </span>
         <span className="h-px flex-1 bg-[var(--color-rule-faint)]" aria-hidden />
       </div>
-      <pre className="whitespace-pre-wrap break-words font-[family-name:var(--font-mono)] text-[12.5px] leading-6 text-[var(--color-ink-2)]">
+      <pre className="whitespace-pre-wrap break-words font-[family-name:var(--font-mono)] text-[13px] leading-6 text-[var(--color-ink-2)]">
         {row.response.trim() || "(no response)"}
       </pre>
-      <div className="mt-4 grid grid-cols-2 gap-3 border-t border-[var(--color-rule-faint)] pt-3 text-[12px]">
+      <div className="mt-5 grid grid-cols-2 gap-3 border-t border-[var(--color-rule-faint)] pt-3 text-[12px]">
         <Verdict label="extracted" value={pred ?? "—"} red={!correct} />
         <Verdict label="gold" value={row.gold ?? "—"} />
       </div>
     </article>
+  );
+}
+
+function SinglePager({
+  position,
+  total,
+  onPrev,
+  onNext,
+  onRandom,
+  onJump,
+  jumpInput,
+  setJumpInput,
+  docId,
+}: {
+  position: number;
+  total: number;
+  onPrev: () => void;
+  onNext: () => void;
+  onRandom: () => void;
+  onJump: () => void;
+  jumpInput: string;
+  setJumpInput: (v: string) => void;
+  docId: number;
+}) {
+  return (
+    <nav
+      className="mt-6 border-t border-[var(--color-rule-soft)] pt-4"
+      aria-label="Question navigation"
+    >
+      <div className="flex items-center justify-between gap-4">
+        <button
+          onClick={onPrev}
+          disabled={position <= 1}
+          className="smallcaps text-[10px] text-[var(--color-ink-2)] disabled:cursor-not-allowed disabled:opacity-30 hover:text-[var(--color-red-ink)] focus-visible:text-[var(--color-red-ink)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-red-ink)] focus-visible:rounded-sm transition-colors"
+        >
+          ← previous
+        </button>
+        <span className="font-[family-name:var(--font-display)] italic text-[var(--color-ink-3)] text-sm">
+          № <span className="not-italic">{toRoman(position)}</span>{" "}
+          <span className="text-[var(--color-rule)]">of</span>{" "}
+          <span className="not-italic">{toRoman(total)}</span>
+        </span>
+        <button
+          onClick={onNext}
+          disabled={position >= total}
+          className="smallcaps text-[10px] text-[var(--color-ink-2)] disabled:cursor-not-allowed disabled:opacity-30 hover:text-[var(--color-red-ink)] focus-visible:text-[var(--color-red-ink)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-red-ink)] focus-visible:rounded-sm transition-colors"
+        >
+          next →
+        </button>
+      </div>
+      <div className="mt-3 flex flex-wrap items-end justify-between gap-3">
+        <button
+          onClick={onRandom}
+          disabled={total <= 1}
+          className="smallcaps text-[10px] text-[var(--color-ink-2)] hover:text-[var(--color-red-ink)] disabled:opacity-30 disabled:cursor-not-allowed focus-visible:text-[var(--color-red-ink)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-red-ink)] focus-visible:rounded-sm transition-colors border-b border-dotted border-[var(--color-rule)] pb-[2px]"
+        >
+          ✦ draw at random
+        </button>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            onJump();
+          }}
+          className="flex items-center gap-2"
+        >
+          <label
+            htmlFor="gsm-jump"
+            className="smallcaps text-[10px] text-[var(--color-ink-3)]"
+          >
+            Jump to №
+          </label>
+          <input
+            id="gsm-jump"
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            value={jumpInput}
+            onChange={(e) => setJumpInput(e.target.value)}
+            placeholder={String(docId)}
+            className="ledger w-20 bg-transparent border-b border-[var(--color-rule)] py-0.5 text-sm text-[var(--color-ink)] tnum text-right focus:border-[var(--color-red-ink)] outline-none"
+            aria-label="Jump to question number"
+          />
+          <button
+            type="submit"
+            className="smallcaps text-[10px] text-[var(--color-ink-2)] hover:text-[var(--color-red-ink)] focus-visible:text-[var(--color-red-ink)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-red-ink)] focus-visible:rounded-sm transition-colors"
+          >
+            go →
+          </button>
+        </form>
+      </div>
+      <p className="mt-3 smallcaps text-[9px] text-[var(--color-ink-3)] text-center">
+        Use ← → arrow keys to step through
+      </p>
+    </nav>
   );
 }
 
